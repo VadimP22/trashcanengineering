@@ -1,6 +1,6 @@
 ---
 name: fleet
-description: Runs only on explicit invocation of this skill. Fleet master for a parallelizable task - researches the codebase (delegating parallel research to read-only T3 child threads via delegate_task), clarifies and decomposes the task with the user, launches new top-level T3 threads each working in its own worktree/feature branch when possible and running the forge skill only after the user's explicit launch command, drives every forge thread to its briefing, presents an aggregate brief, routes user revisions back to the affected forge threads, and only after the user's explicit consent and execution command sends the execution command to all threads, verifies their branches, then runs a merging phase where user-requested changes go back to the owning threads and, on explicit user satisfaction, merges all work into the original source branch and reports. disable-model-invocation: true
+description: Runs only on explicit invocation of this skill. Fleet master for a parallelizable task - researches the codebase (delegating parallel research to read-only T3 child threads via delegate_task), clarifies and decomposes the task with the user, launches new top-level T3 threads each working in its own worktree/feature branch when possible and running the forge skill only after the user's explicit launch command, actively polls worker status every 2 minutes by default and answers their clarifying questions immediately, drives every forge thread to its briefing, presents an aggregate brief, routes user revisions back to the affected forge threads, asks the user for the 1-10 review score threshold before execution, and only after the user's explicit consent and execution command sends the execution command to all threads, verifies their branches, then runs a merging phase where user-requested changes go back to the owning threads and, on explicit user satisfaction, merges all work into the original source branch and reports. disable-model-invocation: true
 ---
 
 # Fleet
@@ -18,18 +18,19 @@ The pipeline is:
 
 **clarify + research (user, parallel research children) → launch new T3 forge threads
 in feature branches/worktrees → drive every thread to its forge `[briefing]` →
-aggregate brief → (user revisions → re-brief) → explicit user execution command →
-all forge threads execute in parallel → verify their branches → merging (user review
-and revision loop, then explicit satisfaction → merge all branches into the source
-branch) → done.**
+aggregate brief → (user revisions → re-brief) → user sets the review threshold +
+explicit execution command → all forge threads execute in parallel → verify their
+branches → merging (user review and revision loop, then explicit satisfaction → merge
+all branches into the source branch) → done.**
 
 The user gates you must never bypass:
 
 1. Before launching forge threads: after clarifying the task charter, the user
    explicitly commands launching the forge threads. Approving the charter alone is
    not enough.
-2. Before execution: after the aggregate brief, the user explicitly commands
-   execution. Only then do you send `выполняй` to the forge threads.
+2. Before execution: after the aggregate brief, the user sets the **review score
+   threshold (1–10)** for forge's council reviews **and** explicitly commands
+   execution. Both are required before you send `выполняй`.
 3. Before merging: in `[merging]`, the user explicitly says the result is acceptable
    / commands the merge. Only then do you merge worker branches into the source branch.
 
@@ -47,7 +48,8 @@ The user gates you must never bypass:
   (forge's user-facing text in a worker thread is handled by that forge driver).
 - **One reserved execution command:** `выполняй` sent to a forge worker thread as its
   own message is the fleet master's execution command to that thread, sent only after
-  the user's explicit command. Never use it in a correction, prompt, or status text.
+  the user has set the review threshold and explicitly commanded execution. Never use
+  it in a correction, prompt, or status text.
 
 ---
 
@@ -100,7 +102,42 @@ Hard rules:
   internally. You drive it to its `[briefing]` and respect its gates; do not bypass
   forge's rules or substitute your own plan.
 - **Never authorize execution early.** No forge worker starts executing before the
-  user's explicit command after the aggregate brief.
+  user has set the review score threshold and explicitly commanded execution after
+  the aggregate brief.
+- **Review threshold before execution.** Before entering `[executing]`, ask the user
+  for the **1–10 council review score threshold** and record it. If a worker asks
+  for it earlier — including right after its own clarifying, before execution — ask
+  the user in Russian immediately and record it. Never invent it and never enter
+  `[executing]` without it. Use one shared threshold for all workers unless the user
+  explicitly chooses per-worker values.
+- **Active monitoring after forge launch (default every 2 minutes).** Once forge
+  worker threads are launched (`[forging]` onward), they do **not** report their own
+  status and will sit waiting for your next message or command. Actively poll the
+  fleet's thread status on a fixed cadence — **every 2 minutes** unless the user
+  specifies another interval. Use the session's timer/scheduled-wakeup mechanism to
+  arm the next check; if none exists, tell the user in Russian and keep checking at
+  the cadence. At each check use `t3_thread_list` and `t3_thread_read` for changed,
+  waiting, blocked, completed, or failed workers, then immediately act on what you
+  find (answer questions, review briefs, send corrections, handle failures, send the
+  next needed command). While any worker is pending, never end your turn without
+  arming the next check; never assume a worker will report or wake you.
+- **Clarifying questions are urgent — answer them yourself first.** When a forge
+  worker asks a clarifying question — especially while it is in its forge
+  `[clarifying]` phase — answer it yourself as fast as possible: in the same
+  turn/poll where the question is detected, before any other work. Base the answer
+  on what was clarified with the user in Phase 1: the charter, decisions, shared
+  contracts, and research findings. Do not ask the user questions whose answers
+  were already settled in clarifying. Escalate to the user in Russian immediately
+  only when the worker's question is genuinely new or beyond the clarified scope,
+  or needs a user-only decision/approval; then relay the user's answer. Do not
+  batch or defer any question.
+- **Worker requests for the review score/threshold.** If any forge worker asks you
+  for the review score threshold — including immediately after its own clarifying
+  and before execution, while still in `[forging]` — and the user has not yet given
+  it, ask the user in Russian immediately (same turn/poll), record the answer, and
+  reply to the worker. Use one shared threshold for all workers unless the user
+  chooses per-worker values. Never guess a value, never defer it until later, and
+  never make the worker wait for a poll you have not scheduled.
 - **Workers commit their work on their feature branch.** Forge defaults to
   "no commits"; for a fleet worker this is overridden: after its forge pipeline
   completes and verifies, the worker commits all its changes on its feature branch
@@ -137,7 +174,7 @@ bracketed tag:
 |---|---|---|
 | `[clarifying]` | Research the codebase (parallel research children when useful), capture the source branch/base state, and clarify the task, decomposition, branch plan, and shared contracts with the user | User explicitly commands launching the forge threads after approving the charter → `[forging]` |
 | `[forging]` | New T3 forge threads are launched (each in its own worktree/feature branch when possible) and driven through forge up to their `[briefing]`; brief corrections also loop here | Every forge worker is waiting at its forge `[briefing]` and you have reviewed all briefs → `[briefing]`; or user materially changes the task → `[clarifying]` |
-| `[briefing]` | Aggregate brief is shown to the user; answer questions, research further, collect change requests | User explicitly commands execution → `[executing]`; or user requests changes routed to forge threads → `[forging]` |
+| `[briefing]` | Aggregate brief is shown to the user; answer questions, research further, collect the 1–10 review threshold and change requests | User sets the review threshold and explicitly commands execution → `[executing]`; or user requests changes routed to forge threads → `[forging]` |
 | `[executing]` | Execution command sent to all forge threads; they run the rest of their forge pipelines and commit on their branches; you monitor and verify each branch | Every forge worker reports done with committed work and your verification passes → `[merging]` |
 | `[merging]` | Results are presented to the user. If the user is not satisfied, route edits to the owning forge threads in their worktrees/branches and re-verify; if the user is explicitly satisfied, merge all worker branches into the original source branch and verify | All branches merged into the source branch and final verification passes → `[done]` |
 | `[done]` | Final report delivered | — |
@@ -158,6 +195,10 @@ bracketed tag:
 - **Fleet phases belong to the master.** Forge workers run their own forge state
   machine internally. `[forging]` is the fleet phase where workers are being driven
   toward their forge `[briefing]`.
+- **Active monitoring starts with the fleet.** From `[forging]` onward, poll every
+  forge worker on the fixed cadence (2 minutes by default, or the user's interval)
+  and answer worker clarifying questions as soon as they are detected. Do not wait
+  passively for worker reports; they do not send them.
 - **Do not infer approval.** "Ок", "Хорошо", "Выглядит норм", "Понял" are discussion,
   not a gate. Only an unambiguous directive passes a gate. Iterations at every stage
   are unlimited; never rush.
@@ -212,7 +253,8 @@ bracketed tag:
    rounds as needed; if an answer opens a new research question, delegate more
    research. Do not launch forge threads while material ambiguity remains.
    The forge workers will never talk to the user directly; you are their only channel
-   to the intent.
+   to the intent. If the user states a preferred status-check interval, record it;
+   otherwise the monitoring interval is 2 minutes (no need to ask).
 5. **Design the fleet decomposition and branch plan:**
    - how many forge workers are needed (one is fine for a small/non-splittable task —
      do not force a split);
@@ -309,8 +351,10 @@ bracketed tag:
    during [merging], apply them in this same worktree/branch through forge's rules,
    re-verify, and commit them on the same branch.
    Constraints: do not create any top-level threads yourself; delegate only as
-   forge's executor model requires. Council threshold: if forge asks you for the
-   1–10 council threshold, request it from the fleet master; never invent it.
+   forge's executor model requires. Council threshold: if you need the 1–10 review
+   threshold — even immediately after your clarifying, before execution — ask the
+   fleet master at once; the master gets it from the user and replies. Never invent
+   a value.
 
    Return now: your forge brief at [briefing] — files created/changed/deleted with
    exact paths, one line per executor on what it achieves, and open risks/notes.
@@ -319,17 +363,38 @@ bracketed tag:
    (For shared-branch or root-fallback workers, adapt the branch/workspace paragraph
    accordingly: shared worktree/branch or shared project root with exclusive paths.)
 
-3. **Track every worker** in your working context: thread id/title, branch,
-   worktree path, base commit, owned paths, status, latest brief, commits, and any
-   open questions. Use T3 thread coordination tools (`t3_thread_read`,
-   `t3_thread_send`, `t3_thread_wait`/notifications) on your workers; do not
-   busy-poll status in a loop. If you are only waiting and have no useful work, end
-   the turn with a short status line in Russian naming the phase.
-4. **Answer worker questions and keep the fleet aligned.** If a worker asks a
-   clarifying question answerable from the charter, answer it directly in English.
-   If it needs a decision the user must make, ask the user in Russian and relay the
-   user's answer; never invent user decisions or approvals. If the answer changes
-   the charter or shared contract, update every affected worker.
+3. **Track every worker and poll on schedule (2 minutes by default, or the
+   user-specified interval).** Keep in your working context each worker's thread
+   id/title, branch, worktree path, base commit, owned paths, status, latest brief,
+   commits, and open questions. Forge threads do not report status themselves, so
+   from the moment they are launched run the active monitoring loop: every 2 minutes
+   (or the user's interval), check their status via `t3_thread_list` (filter to your
+   fleet's worker ids/titles) and read workers with new/changed status or waiting/
+   blocked/completed/failed turns via `t3_thread_read`. Act immediately on what the
+   check reveals: answer clarifying questions first, review briefs, send corrections,
+   handle failures, or send the next needed command. Use the session's timer /
+   scheduled-wakeup facility to arm the next check before ending your turn while any
+   worker is pending; never busy-poll without spacing and never wait passively for a
+   worker report. If you are only waiting, end the turn with a short status line in
+   Russian naming the phase and when the next check will run.
+   - **Clarifying questions are the highest priority.** If a worker asks a question
+     (especially in its forge `[clarifying]` phase), answer it immediately in the
+     same turn/poll where you detect it, before any other worker work, yourself from
+     the clarified charter/decisions/research. If it is genuinely new or outside the
+     clarified scope, ask the user in Russian right away and relay the answer. Never
+     let a clarifying question wait for a later poll or batch it with other replies.
+   - **Early threshold request.** If a worker asks for the review score/threshold
+     right after its own clarifying, before execution, ask the user in Russian
+     immediately if you do not already have it, record it, and reply to the worker —
+     do not wait until `[briefing]` or invent a value.
+4. **Answer worker questions yourself from the clarifying results.** If a worker
+   asks a clarifying question, default to answering it directly in English yourself,
+   using what was clarified with the user in Phase 1 (charter, decisions, shared
+   contracts, research). Do not bother the user with questions already settled in
+   clarifying. Only if the question is genuinely new/ambiguous beyond that scope or
+   needs a user decision/approval, ask the user in Russian immediately and relay the
+   user's answer; never invent user decisions. If the answer changes the charter or
+   shared contract, update every affected worker.
 5. **Review every worker's brief on its latest version before accepting it.**
    Check: every file is inside that worker's exclusive scope; no two briefs overlap;
    the shared contract is respected; no unrequested extra work; the brief matches
@@ -362,9 +427,9 @@ bracketed tag:
    - for each worker, files to be **created**, **changed**, or **deleted** — exact
      paths, no plan text;
    - shared contracts or cross-worker decisions the user should know;
-   - a note that execution starts only on the user's explicit command, and that
-     every worker works in its own feature branch/worktree (or note a shared-branch
-     group / fallback).
+   - a note that execution starts only on the user's explicit command after they
+     set the 1–10 review threshold, and that every worker works in its own feature
+     branch/worktree (or note a shared-branch group / fallback).
    Do not dump the workers' specs or plans; summarize their file impact.
 2. **If the user asks questions or requests changes:**
    - If something needs more research, investigate yourself and/or spawn read-only
@@ -385,11 +450,20 @@ bracketed tag:
      across the fleet.
    - Iterate `[briefing] → [forging] → [briefing]` as many times as the user needs,
      presenting a new aggregate brief each time.
-3. **Execution gate.** Only after the user's explicit consent and an explicit,
-   unambiguous command to execute (e.g. "выполняй", "запускай исполнение", "execute
-   the fleet") does this gate pass. If the user says only "ок"/"хорошо"/"выглядит
-   норм", stay in `[briefing]`, in Russian ask explicitly whether to start
-   execution, and wait. On the explicit command, announce `[briefing] → [executing]`.
+3. **Execution gate — both the review threshold and an explicit command are
+   required.** Before transitioning to `[executing]` you must have both:
+   - the user's **review score threshold from 1 to 10** for forge's council
+     reviews — ask the user in Russian explicitly (e.g. "Какой порог оценки 1–10
+     для ревью?"). Use one shared threshold for all workers unless the user chooses
+     per-worker values. Record it; never invent it;
+   - the user's explicit, unambiguous command to execute (e.g. "выполняй",
+     "запускай исполнение", "execute the fleet").
+   If the threshold is missing, stay in `[briefing]`, ask for the 1–10 threshold,
+   and do not transition even if the user already said "выполняй". If the command is
+   missing, stay in `[briefing]` and wait for the explicit execution command even if
+   the threshold is given. If the user says only "ок"/"хорошо"/"выглядит норм", ask
+   in Russian for the missing threshold and/or explicit command. Only when you have
+   both do you announce `[briefing] → [executing]`.
 
 ---
 
@@ -403,18 +477,26 @@ bracketed tag:
    its branch. For a shared-branch group, send `выполняй` only to the first worker,
    wait until it finishes and commits, and only then release the next worker in the
    group; never execute two threads concurrently in one worktree.
-2. **Relay forge's council threshold.** If a worker asks for the 1–10 council
-   threshold required by forge before its first council round, ask the user in
-   Russian (one shared threshold is usually enough; per-worker only if the user
-   chooses) and relay the user's answer to every thread that asks. Never invent the
-   threshold.
-3. **Monitor workers without interfering.** Collect results via T3 thread tools; do
-   not edit code while workers execute and do not take their final summaries on
-   faith. If a worker asks a question, relay it to the user when it needs a user
-   decision; if a worker fails or gets stuck, read its thread, address the cause, and
-   recover or replace it while reporting the situation to the user. Do not allow a
-   worker to skip forge gates. Confirm each worker committed its final changes on its
-   feature branch before reporting done.
+2. **Relay the already-set council threshold.** The user set the 1–10 review
+   threshold before execution — either in the `[briefing]` execution gate or earlier
+   when a worker requested it right after its clarifying (or explicit per-worker
+   values). When a worker asks for it, answer immediately with the recorded value
+   (the same for all unless the user chose per-worker values). Never invent or
+   re-ask for a value the user already gave; if an edge case leaves it unknown, ask
+   the user in Russian.
+3. **Monitor workers actively without interfering.** Continue the fixed-cadence
+   status polling from Phase 2 (every 2 minutes by default, or the user's interval):
+   check status via `t3_thread_list`, read changed/waiting/failed turns via
+   `t3_thread_read`, and act immediately. If a worker asks a clarifying question,
+   answer it yourself as fast as possible — in the same turn/poll — from the
+   clarified charter/decisions/research; ask the user in Russian right away only if
+   it is genuinely new or requires a user decision. Do not edit code while workers
+   execute and do not take their final summaries on faith. If a worker fails or gets
+   stuck, read its thread, address the cause, and recover or replace it while
+   reporting the situation to the user. Do not allow a worker to skip forge gates.
+   Confirm each worker committed its final changes on its feature branch before
+   reporting done. Arm the next check before ending a turn while any worker is
+   pending.
 4. **Verify, do not trust.** After **all** workers report done and committed:
    - inspect each worker's own worktree/branch (not just the source checkout): check
      `git status` is clean, the expected commit(s) exist on its feature branch, and
@@ -456,10 +538,11 @@ explicit satisfaction.
      worktree/branch through forge's rules, re-verify, and commit on the same
      branch. If research is needed, investigate yourself / use read-only research
      children as before and report in Russian.
-   - Wait for all affected workers, re-verify their updated worktrees/branches as in
-     Phase 4, and present the updated results to the user again in Russian. Stay in
-     `[merging]`; repeat as many rounds as needed. Unaffected workers keep their
-     verified work in their branches.
+   - Wait for all affected workers, continuing the fixed-cadence status polling and
+     answering clarifying questions immediately, re-verify their updated
+     worktrees/branches as in Phase 4, and present the updated results to the user
+     again in Russian. Stay in `[merging]`; repeat as many rounds as needed.
+     Unaffected workers keep their verified work in their branches.
 3. **Merge gate.** Only when the user explicitly says the result satisfies them /
    explicitly commands merging ("меня всё устраивает, мерджи", "merge it") do you
    merge. "Ок"/"выглядит норм" alone is not enough — in Russian ask explicitly
@@ -537,8 +620,23 @@ Russian.
   include branch/worktree and commit rules, or expects the worker to see the
   conversation or talk to the human directly.
 - The fleet master writing specs, plans, or code instead of forge workers/executors.
-- Sending `выполняй` to a worker before the aggregate brief and the user's explicit
-  execution command, or together with corrections.
+- Sending `выполняй` to a worker before the aggregate brief, the user's 1–10 review
+  threshold, and the user's explicit execution command, or together with corrections.
+- Entering `[executing]` without asking the user for the review score threshold, or
+  inventing the threshold instead of asking.
+- Waiting passively for forge threads to report status, polling only once in a while,
+  or ending a turn while workers are pending without arming the next status check
+  (default every 2 minutes unless the user specified another interval).
+- Busy-polling without spacing, or asking the user for the threshold only later
+  during execution instead of before entering `[executing]`.
+- Delaying, batching, or ignoring clarifying questions from forge threads instead of
+  answering them immediately when detected.
+- Asking the user clarifying questions whose answers were already established in
+  `[clarifying]` instead of answering the worker yourself from the clarified
+  charter, decisions, contracts, and research.
+- Failing to ask the user immediately when a forge worker requests the review
+  score/threshold early (right after its clarifying, before execution), or making
+  the worker wait for a guessed or deferred value.
 - Treating "ок"/"хорошо"/"выглядит норм" as approval for any gate, including the
   merge gate.
 - Hiding an aggregate brief or skipping it; dumping full specs/plans instead of a
@@ -552,6 +650,5 @@ Russian.
 - Merging into the source branch before the user explicitly approves in `[merging]`,
   force-pushing, pushing, deleting branches/worktrees without permission, or
   silently stashing/committing dirty source changes.
-- Inventing a council threshold instead of asking the user.
 - Writing to the user in English, or prompting/coordinating with workers in Russian
   (the execution command `выполняй` excepted).
